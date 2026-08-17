@@ -17,6 +17,10 @@ Choose **Help → RepoWatch Help** or click the question-mark button in the tool
 
 ## Checks
 
+### Deterministic recommendations
+
+RepoWatch turns recognized repository states into explicit next-step cards without sending source code to an LLM. It can detect a Git repository nested one or two levels below an incorrectly selected folder, cluster repeated Vite timestamp files into a safe `.gitignore` pattern, and flag changed dependency lockfiles for review. Replacing a monitored folder changes only RepoWatch's saved path; ignore rules still open the complete `.gitignore` preview; lockfile recommendations open read-only Git Status.
+
 ### GitHub cloud inventory
 
 The cloud button scans every repository owned by the authenticated GitHub account, including repositories that have no local checkout. RepoWatch distinguishes monitored repositories, GitHub-only repositories, empty repositories, forks, private repositories, and archived repositories. Scanning never clones or changes a repository.

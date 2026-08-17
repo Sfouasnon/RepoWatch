@@ -186,6 +186,9 @@ struct GitIgnoreService: Sendable {
             add("node_modules/", "Node dependencies", "Package managers recreate installed dependencies.", when: exists("node_modules") || untracked.contains("node_modules/"))
             add(".next/", "Next.js build output", "Next.js recreates this generated directory.", when: exists(".next") || untracked.contains(".next/"))
             add("coverage/", "Test coverage output", "Coverage reports are generated artifacts.", when: exists("coverage") || untracked.contains("coverage/"))
+            for match in DeterministicRecommendationEngine.viteTimestampPatterns(in: Array(untracked)) {
+                add(match.pattern, "Vite timestamp files", "\(match.count) untracked generated Vite configuration files share this pattern.")
+            }
         }
 
         let hasXcodeProject = entries.contains { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }

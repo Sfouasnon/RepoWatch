@@ -166,6 +166,27 @@ struct RepositoryIntegrationTests {
         #expect(staleSave.title == ".gitignore changed")
         #expect(try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8).hasSuffix("external-change/\n"))
     }
+
+    @Test func scannerSuggestsNestedRepositoryInsteadOfConnectingParent() async throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RepoWatchNestedTests-\(UUID().uuidString)", isDirectory: true)
+        let nested = parent.appendingPathComponent("ActualProject", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+
+        try runGit(["init", "-b", "main"], in: nested)
+        try runGit(["remote", "add", "origin", "https://github.com/example/ActualProject.git"], in: nested)
+
+        let repository = RepositoryRecord(name: "Parent", path: parent.path)
+        let snapshot = await RepositoryScanner().scan(repository)
+        let recommendation = snapshot.suggestedActions.first
+
+        #expect(snapshot.status == .red)
+        #expect(recommendation?.kind == .nestedRepository)
+        #expect(recommendation?.targetPath?.hasSuffix("/ActualProject") == true)
+        #expect(FileManager.default.fileExists(atPath: recommendation?.targetPath ?? ""))
+        #expect(recommendation?.detail.contains("example/ActualProject.git") == true)
+    }
 }
 
 private struct GitFixture {

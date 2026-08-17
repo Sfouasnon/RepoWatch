@@ -18,6 +18,17 @@ struct RepositoryModelTests {
         #expect(snapshot.summary == "Waiting for first scan")
     }
 
+    @Test func olderSnapshotsDecodeWithoutRecommendations() throws {
+        let original = RepositorySnapshot.unknown(for: UUID())
+        let encoded = try JSONEncoder().encode(original)
+        var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "recommendations")
+        let legacyData = try JSONSerialization.data(withJSONObject: object)
+
+        let decoded = try JSONDecoder().decode(RepositorySnapshot.self, from: legacyData)
+        #expect(decoded.suggestedActions.isEmpty)
+    }
+
     @Test func githubRemoteNormalizationMatchesHTTPSAndSSH() {
         let https = GitHubInventoryService.normalizedRemote("https://github.com/Sfouasnon/What-to-watch.git")
         let ssh = GitHubInventoryService.normalizedRemote("git@github.com:Sfouasnon/What-to-watch.git")
@@ -47,5 +58,31 @@ struct RepositoryModelTests {
         #expect(repository.defaultBranchName == "main")
         #expect(repository.primaryLanguage?.name == "TypeScript")
         #expect(repository.updatedDate != nil)
+    }
+
+    @Test func deterministicRecommendationsRecognizeGeneratedViteFilesAndLockfiles() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RepoWatchRecommendationTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("node_modules/\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+
+        let status = """
+         M package-lock.json
+        ?? vite.config.js.timestamp-111-one.mjs
+        ?? vite.config.js.timestamp-222-two.mjs
+        """
+        let recommendations = DeterministicRecommendationEngine.analyzeGitRepository(
+            root: root.path,
+            porcelainStatus: status
+        )
+
+        let ignore = recommendations.first { $0.kind == .ignorePattern }
+        #expect(ignore?.pattern == "vite.config.js.timestamp-*.mjs")
+        #expect(ignore?.title == "Ignore 2 generated Vite files")
+
+        let lockfile = recommendations.first { $0.kind == .reviewLockfile }
+        #expect(lockfile?.targetPath == "package-lock.json")
+        #expect(lockfile?.detail.contains("without its dependency manifest") == true)
     }
 }

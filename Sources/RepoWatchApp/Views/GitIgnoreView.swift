@@ -4,6 +4,7 @@ import SwiftUI
 struct GitIgnoreView: View {
     @Environment(\.dismiss) private var dismiss
     let repository: RepositoryRecord
+    let initialRules: [String]
     let onCompletion: () -> Void
 
     @State private var preview: GitIgnorePreview?
@@ -13,6 +14,16 @@ struct GitIgnoreView: View {
     @State private var isSaving = false
     @State private var filePickerError: String?
     private let service = GitIgnoreService()
+
+    init(
+        repository: RepositoryRecord,
+        initialRules: [String] = [],
+        onCompletion: @escaping () -> Void
+    ) {
+        self.repository = repository
+        self.initialRules = initialRules
+        self.onCompletion = onCompletion
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -256,6 +267,9 @@ struct GitIgnoreView: View {
         let loaded = await service.prepare(for: repository)
         preview = loaded
         proposedContents = loaded.originalContents
+        for rule in initialRules where !hasRule(rule) {
+            addRule(rule)
+        }
         isLoading = false
     }
 

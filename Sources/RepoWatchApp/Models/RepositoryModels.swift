@@ -90,6 +90,37 @@ struct IntegrationResult: Identifiable, Codable, Hashable {
     let isActive: Bool
 }
 
+enum RepositoryRecommendationKind: String, Codable, Hashable {
+    case nestedRepository
+    case ignorePattern
+    case reviewLockfile
+
+    var symbol: String {
+        switch self {
+        case .nestedRepository: "folder.badge.gearshape"
+        case .ignorePattern: "eye.slash"
+        case .reviewLockfile: "doc.text.magnifyingglass"
+        }
+    }
+
+    var actionLabel: String {
+        switch self {
+        case .nestedRepository: "Use This Folder"
+        case .ignorePattern: "Preview Ignore Rule"
+        case .reviewLockfile: "View Git Status"
+        }
+    }
+}
+
+struct RepositoryRecommendation: Identifiable, Codable, Hashable {
+    let id: String
+    let kind: RepositoryRecommendationKind
+    let title: String
+    let detail: String
+    let targetPath: String?
+    let pattern: String?
+}
+
 struct RepositoryRecord: Identifiable, Codable, Hashable {
     let id: UUID
     var name: String
@@ -131,6 +162,9 @@ struct RepositorySnapshot: Identifiable, Codable, Hashable {
     let untrackedCount: Int
     let findings: [Finding]
     let integrations: [IntegrationResult]
+    var recommendations: [RepositoryRecommendation]? = nil
+
+    var suggestedActions: [RepositoryRecommendation] { recommendations ?? [] }
 
     static func unknown(for repositoryID: UUID) -> RepositorySnapshot {
         RepositorySnapshot(
@@ -147,7 +181,8 @@ struct RepositorySnapshot: Identifiable, Codable, Hashable {
             modifiedCount: 0,
             untrackedCount: 0,
             findings: [],
-            integrations: []
+            integrations: [],
+            recommendations: []
         )
     }
 }

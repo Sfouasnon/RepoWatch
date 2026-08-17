@@ -6,6 +6,8 @@ struct RepositoryDetailView: View {
     @State private var presentedAction: GitActionKind?
     @State private var showingGitHubConnection = false
     @State private var showingGitIgnore = false
+    @State private var gitIgnoreInitialRules: [String] = []
+    @State private var pendingFolderReplacement: RepositoryRecommendation?
 
     private var snapshot: RepositorySnapshot { model.snapshot(for: repository) }
 
@@ -13,6 +15,7 @@ struct RepositoryDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
+                recommendations
                 gitActions
                 metrics
                 integrations
@@ -32,9 +35,19 @@ struct RepositoryDetailView: View {
                 .environmentObject(model)
         }
         .sheet(isPresented: $showingGitIgnore) {
-            GitIgnoreView(repository: repository) {
+            GitIgnoreView(repository: repository, initialRules: gitIgnoreInitialRules) {
                 model.scan(repository)
             }
+        }
+        .alert(item: $pendingFolderReplacement) { recommendation in
+            Alert(
+                title: Text("Replace the monitored folder?"),
+                message: Text("RepoWatch will monitor \(recommendation.targetPath ?? "the nested repository") instead of \(repository.path). No files will be moved, deleted, committed, or pushed."),
+                primaryButton: .default(Text("Use Nested Repository")) {
+                    replaceMonitoredFolder(using: recommendation)
+                },
+                secondaryButton: .cancel()
+            )
         }
     }
 
@@ -60,6 +73,7 @@ struct RepositoryDetailView: View {
                     .frame(maxWidth: .infinity)
                 }
                 Button {
+                    gitIgnoreInitialRules = []
                     showingGitIgnore = true
                 } label: {
                     Label("Git Ignore", systemImage: "eye.slash")
@@ -74,6 +88,48 @@ struct RepositoryDetailView: View {
         }
         .padding(14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    @ViewBuilder
+    private var recommendations: some View {
+        if !snapshot.suggestedActions.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Recommended next steps")
+                        .font(.title2.weight(.semibold))
+                    Spacer()
+                    Text("Deterministic checks — no AI")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(snapshot.suggestedActions) { recommendation in
+                    RecommendationCard(recommendation: recommendation) {
+                        apply(recommendation)
+                    }
+                }
+            }
+        }
+    }
+
+    private func apply(_ recommendation: RepositoryRecommendation) {
+        switch recommendation.kind {
+        case .nestedRepository:
+            pendingFolderReplacement = recommendation
+        case .ignorePattern:
+            gitIgnoreInitialRules = recommendation.pattern.map { [$0] } ?? []
+            showingGitIgnore = true
+        case .reviewLockfile:
+            presentedAction = .status
+        }
+    }
+
+    private func replaceMonitoredFolder(using recommendation: RepositoryRecommendation) {
+        guard let targetPath = recommendation.targetPath else { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetPath, isDirectory: &isDirectory), isDirectory.boolValue else { return }
+        var updated = repository
+        updated.path = URL(fileURLWithPath: targetPath).standardizedFileURL.path
+        model.updateRepository(updated)
     }
 
     private var header: some View {
@@ -196,6 +252,33 @@ struct RepositoryDetailView: View {
                 model.updateRepository(updated)
             }
         )
+    }
+}
+
+private struct RecommendationCard: View {
+    let recommendation: RepositoryRecommendation
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 13) {
+            Image(systemName: recommendation.kind.symbol)
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(recommendation.title).font(.headline)
+                Text(recommendation.detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 12)
+            Button(recommendation.kind.actionLabel, action: action)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(14)
+        .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor.opacity(0.16)))
     }
 }
 

@@ -8,17 +8,21 @@ struct RepositoryScanner: Sendable {
         let gitRoot = await git(["rev-parse", "--show-toplevel"], in: path)
 
         guard gitRoot.succeeded else {
+            let recommendations = await nestedRepositoryRecommendations(in: path)
             let finding = Finding(
                 kind: .git,
                 status: .red,
                 title: "Not a Git repository",
-                detail: cleanError(gitRoot)
+                detail: recommendations.isEmpty
+                    ? cleanError(gitRoot)
+                    : "The selected folder is not a Git repository, but RepoWatch found \(recommendations.count) nested Git project\(recommendations.count == 1 ? "" : "s")."
             )
             return snapshot(
                 repository,
                 status: .red,
                 summary: "This folder is not a readable Git repository",
-                findings: [finding]
+                findings: [finding],
+                recommendations: recommendations
             )
         }
 
@@ -188,6 +192,10 @@ struct RepositoryScanner: Sendable {
             behind: behind,
             integrations: activeExtended
         )
+        let recommendations = DeterministicRecommendationEngine.analyzeGitRepository(
+            root: root,
+            porcelainStatus: worktree.stdout
+        )
 
         return RepositorySnapshot(
             repositoryID: repository.id,
@@ -203,7 +211,8 @@ struct RepositoryScanner: Sendable {
             modifiedCount: changeCounts.modified,
             untrackedCount: changeCounts.untracked,
             findings: findings.sorted { $0.status.severity > $1.status.severity },
-            integrations: [localIntegration, githubIntegration] + extended
+            integrations: [localIntegration, githubIntegration] + extended,
+            recommendations: recommendations
         )
     }
 
@@ -403,7 +412,8 @@ struct RepositoryScanner: Sendable {
         _ repository: RepositoryRecord,
         status: StoplightStatus,
         summary: String,
-        findings: [Finding]
+        findings: [Finding],
+        recommendations: [RepositoryRecommendation] = []
     ) -> RepositorySnapshot {
         RepositorySnapshot(
             repositoryID: repository.id,
@@ -419,8 +429,60 @@ struct RepositoryScanner: Sendable {
             modifiedCount: 0,
             untrackedCount: 0,
             findings: findings,
-            integrations: []
+            integrations: [],
+            recommendations: recommendations
         )
+    }
+
+    private func nestedRepositoryRecommendations(in selectedPath: String) async -> [RepositoryRecommendation] {
+        let root = URL(fileURLWithPath: selectedPath, isDirectory: true).standardizedFileURL
+        let candidates = nestedGitDirectories(below: root, remainingDepth: 2)
+        var recommendations: [RepositoryRecommendation] = []
+
+        for candidate in candidates.sorted(by: { $0.path < $1.path }) {
+            let topLevel = await git(["rev-parse", "--show-toplevel"], in: candidate.path)
+            guard topLevel.succeeded else { continue }
+            let actualRoot = topLevel.stdout.trimmed
+            let origin = await git(["remote", "get-url", "origin"], in: actualRoot)
+            let remote = origin.succeeded ? origin.stdout.trimmed : "No origin remote is configured"
+            let name = URL(fileURLWithPath: actualRoot).lastPathComponent
+            recommendations.append(RepositoryRecommendation(
+                id: "nested-repository:\(actualRoot)",
+                kind: .nestedRepository,
+                title: "Monitor \(name) instead",
+                detail: origin.succeeded
+                    ? "This nested Git repository is connected to \(remote). Replace only the monitored folder; no project files will move."
+                    : "This nested folder is a valid Git repository. Replace only the monitored folder; no project files will move.",
+                targetPath: actualRoot,
+                pattern: nil
+            ))
+        }
+        var seen: Set<String> = []
+        return recommendations
+            .filter { seen.insert($0.id).inserted }
+            .sorted { $0.title < $1.title }
+    }
+
+    private func nestedGitDirectories(below directory: URL, remainingDepth: Int) -> [URL] {
+        guard remainingDepth > 0,
+              let children = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+              ) else { return [] }
+
+        let skipped = Set(["node_modules", ".build", "dist", "DerivedData", "Pods", "vendor"])
+        var matches: [URL] = []
+        for child in children {
+            guard (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+                  !skipped.contains(child.lastPathComponent) else { continue }
+            if FileManager.default.fileExists(atPath: child.appendingPathComponent(".git").path) {
+                matches.append(child)
+            } else {
+                matches.append(contentsOf: nestedGitDirectories(below: child, remainingDepth: remainingDepth - 1))
+            }
+        }
+        return matches
     }
 
     private func inactive(_ kind: CheckKind, title: String) -> IntegrationResult {

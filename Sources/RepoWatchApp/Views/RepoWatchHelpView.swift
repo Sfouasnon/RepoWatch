@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RepoWatchHelpView: View {
     private let topics: [HelpTopic] = [
+        HelpTopic(title: "Recommendations", symbol: "lightbulb.max", scope: "Deterministic guidance", explanation: "Recognizes specific, testable states such as a Git repository nested inside the monitored folder, repeated generated Vite files, or a changed dependency lockfile. Recommendations use local rules—not an LLM—and never run without your confirmation."),
         HelpTopic(title: "Connect GitHub", symbol: "link.badge.plus", scope: "Local setup", explanation: "Attaches a local folder to an empty GitHub repository you created first. RepoWatch may initialize Git and add origin, but it does not add files, commit, or upload during connection."),
         HelpTopic(title: "Status", symbol: "list.bullet.rectangle", scope: "Read only", explanation: "Shows the current branch, tracked changes, staged files, untracked files, and the difference from GitHub. Status never changes the repository."),
         HelpTopic(title: "Git Ignore", symbol: "eye.slash", scope: "Local configuration", explanation: "Suggests project-specific rules or lets you choose multiple files and folders in a native picker. Selections become exact repository-relative rules. It previews the complete .gitignore and never deletes, untracks, stages, commits, or pushes."),
@@ -89,6 +90,7 @@ struct RepoWatchHelpView: View {
         HelpSection(title: "RepoWatch safety rules", subtitle: nil) {
             VStack(alignment: .leading, spacing: 10) {
                 RuleRow(text: "A scan may fetch metadata, but never pulls or changes checked-out files.")
+                RuleRow(text: "Recommendations are deterministic, explain their evidence, and require a preview or confirmation before changing anything.")
                 RuleRow(text: "Connect works only with an empty GitHub repository and never stages, commits, or uploads files.")
                 RuleRow(text: "Git Ignore preserves the reviewed file and refuses to overwrite a .gitignore that changed after preview.")
                 RuleRow(text: "Add stages only the files you explicitly select.")
