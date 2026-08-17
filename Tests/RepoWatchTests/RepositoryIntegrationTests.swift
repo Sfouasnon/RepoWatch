@@ -110,6 +110,62 @@ struct RepositoryIntegrationTests {
         #expect(synchronized.status == .green)
         #expect(synchronized.branch == "main")
     }
+
+    @Test func gitIgnorePreservesExistingRulesAndRefusesStaleOverwrite() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RepoWatchIgnoreTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try runGit(["init", "-b", "main"], in: root)
+        try runGit(["config", "user.name", "RepoWatch Tests"], in: root)
+        try runGit(["config", "user.email", "repowatch-tests@example.invalid"], in: root)
+        try Data("{\"name\":\"fixture\"}\n".utf8).write(to: root.appendingPathComponent("package.json"))
+        try Data("existing/\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+        try Data("SAFE_EXAMPLE=true\n".utf8).write(to: root.appendingPathComponent(".env.example"))
+        try runGit(["add", "package.json", ".gitignore", ".env.example"], in: root)
+        try runGit(["commit", "-m", "Initial files"], in: root)
+        try Data("SECRET=value\n".utf8).write(to: root.appendingPathComponent(".env"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+        try Data("generated\n".utf8).write(to: root.appendingPathComponent("node_modules/generated.txt"))
+        let selectedDirectory = root.appendingPathComponent("Local Cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: selectedDirectory, withIntermediateDirectories: true)
+        let selectedFile = selectedDirectory.appendingPathComponent("render[1]?.tmp")
+        try Data("temporary\n".utf8).write(to: selectedFile)
+
+        let repository = RepositoryRecord(name: "Ignore Fixture", path: root.path)
+        let service = GitIgnoreService()
+        let preview = await service.prepare(for: repository)
+        #expect(preview.canEdit)
+        #expect(preview.originalContents == "existing/\n")
+        #expect(preview.suggestions.contains(where: { $0.pattern == ".env" }))
+        #expect(preview.suggestions.contains(where: { $0.pattern == "node_modules/" }))
+        #expect(try service.exactRule(for: selectedDirectory, within: root.path) == "/Local Cache/")
+        #expect(try service.exactRule(for: selectedFile, within: root.path) == "/Local Cache/render\\[1\\]\\?.tmp")
+
+        var rejectedOutsideItem = false
+        do {
+            _ = try service.exactRule(for: root.deletingLastPathComponent(), within: root.path)
+        } catch {
+            rejectedOutsideItem = true
+        }
+        #expect(rejectedOutsideItem)
+
+        let proposed = preview.originalContents + ".env\nnode_modules/\n"
+        let saved = await service.save(proposed, from: preview)
+        #expect(saved.succeeded)
+        #expect(try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8) == proposed)
+        #expect(try runGit(["check-ignore", ".env"], in: root).trimmed == ".env")
+        #expect(try runGit(["ls-files", ".env.example"], in: root).trimmed == ".env.example")
+        #expect(try runGit(["diff", "--cached", "--name-only"], in: root).trimmed.isEmpty)
+
+        let stalePreview = await service.prepare(for: repository)
+        try Data((proposed + "external-change/\n").utf8).write(to: root.appendingPathComponent(".gitignore"))
+        let staleSave = await service.save(proposed + "coverage/\n", from: stalePreview)
+        #expect(!staleSave.succeeded)
+        #expect(staleSave.title == ".gitignore changed")
+        #expect(try String(contentsOf: root.appendingPathComponent(".gitignore"), encoding: .utf8).hasSuffix("external-change/\n"))
+    }
 }
 
 private struct GitFixture {

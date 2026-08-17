@@ -42,6 +42,7 @@ Credentials remain in the official CLIs' credential stores. RepoWatch does not c
 ## Guarded Git actions
 
 - **Status:** read-only branch, file, and diff summary.
+- **Git Ignore:** suggests rules based on detected project files and provides a multi-select file/folder picker, full-file editor, and exact change preview. Picked items become escaped, repository-relative rules. It modifies only `.gitignore`, refuses outside-project, stale, or symbolic-link targets, and never deletes, untracks, stages, commits, or pushes.
 - **Add:** stages only files explicitly selected in the dialog.
 - **Commit:** shows the staged file set and diff statistics; refuses if staging changes after preview.
 - **Push:** fetches first, prohibits force pushes, checks GitHub again, and blocks direct pushes to `main`, `master`, and `release/*`. The only exception is a one-time initial push when the entire GitHub repository is verified empty immediately before publishing.

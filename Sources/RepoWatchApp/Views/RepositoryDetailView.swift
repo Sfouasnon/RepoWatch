@@ -5,6 +5,7 @@ struct RepositoryDetailView: View {
     let repository: RepositoryRecord
     @State private var presentedAction: GitActionKind?
     @State private var showingGitHubConnection = false
+    @State private var showingGitIgnore = false
 
     private var snapshot: RepositorySnapshot { model.snapshot(for: repository) }
 
@@ -30,6 +31,11 @@ struct RepositoryDetailView: View {
             ConnectGitHubView(repository: repository)
                 .environmentObject(model)
         }
+        .sheet(isPresented: $showingGitIgnore) {
+            GitIgnoreView(repository: repository) {
+                model.scan(repository)
+            }
+        }
     }
 
     private var gitActions: some View {
@@ -53,6 +59,14 @@ struct RepositoryDetailView: View {
                     .controlSize(.regular)
                     .frame(maxWidth: .infinity)
                 }
+                Button {
+                    showingGitIgnore = true
+                } label: {
+                    Label("Git Ignore", systemImage: "eye.slash")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .frame(maxWidth: .infinity)
             }
             Label("Safe publish flow: Branch → Add → Commit → Push → Draft PR → Merge after review", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                 .font(.caption)

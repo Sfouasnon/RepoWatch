@@ -4,6 +4,7 @@ struct RepoWatchHelpView: View {
     private let topics: [HelpTopic] = [
         HelpTopic(title: "Connect GitHub", symbol: "link.badge.plus", scope: "Local setup", explanation: "Attaches a local folder to an empty GitHub repository you created first. RepoWatch may initialize Git and add origin, but it does not add files, commit, or upload during connection."),
         HelpTopic(title: "Status", symbol: "list.bullet.rectangle", scope: "Read only", explanation: "Shows the current branch, tracked changes, staged files, untracked files, and the difference from GitHub. Status never changes the repository."),
+        HelpTopic(title: "Git Ignore", symbol: "eye.slash", scope: "Local configuration", explanation: "Suggests project-specific rules or lets you choose multiple files and folders in a native picker. Selections become exact repository-relative rules. It previews the complete .gitignore and never deletes, untracks, stages, commits, or pushes."),
         HelpTopic(title: "Add files", symbol: "plus.rectangle.on.folder", scope: "Local staging area", explanation: "Selects which changed or new files belong in the next commit. Adding a file does not commit it and does not upload it. This is also called staging."),
         HelpTopic(title: "Commit", symbol: "checkmark.seal", scope: "Local repository", explanation: "Creates a named snapshot from only the staged files. A commit remains on your Mac until you push its branch."),
         HelpTopic(title: "Branch", symbol: "arrow.triangle.branch", scope: "Local line of work", explanation: "Creates an independent line of development. Creating a new branch safely carries current local changes onto it; switching to an existing branch requires a clean working tree."),
@@ -89,6 +90,7 @@ struct RepoWatchHelpView: View {
             VStack(alignment: .leading, spacing: 10) {
                 RuleRow(text: "A scan may fetch metadata, but never pulls or changes checked-out files.")
                 RuleRow(text: "Connect works only with an empty GitHub repository and never stages, commits, or uploads files.")
+                RuleRow(text: "Git Ignore preserves the reviewed file and refuses to overwrite a .gitignore that changed after preview.")
                 RuleRow(text: "Add stages only the files you explicitly select.")
                 RuleRow(text: "Push is non-force and rechecks GitHub before publishing; the initial main push requires a still-empty remote.")
                 RuleRow(text: "Merge and squash merge preview incoming commits and create a local safety branch.")
