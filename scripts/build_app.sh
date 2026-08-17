@@ -11,6 +11,9 @@ binary_path="$(swift build -c "$configuration" --show-bin-path)/RepoWatch"
 app_dir="$project_dir/dist/RepoWatch.app"
 contents_dir="$app_dir/Contents"
 
+if [[ "$app_dir" == "$project_dir/dist/RepoWatch.app" ]]; then
+    rm -rf "$app_dir"
+fi
 mkdir -p "$contents_dir/MacOS" "$contents_dir/Resources"
 cp "$binary_path" "$contents_dir/MacOS/RepoWatch"
 cp "$project_dir/Resources/Info.plist" "$contents_dir/Info.plist"

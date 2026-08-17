@@ -1,7 +1,20 @@
+import AppKit
 import SwiftUI
+
+final class RepoWatchAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard
+            let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+            let icon = NSImage(contentsOf: iconURL)
+        else { return }
+
+        NSApplication.shared.applicationIconImage = icon
+    }
+}
 
 @main
 struct RepoWatchApp: App {
+    @NSApplicationDelegateAdaptor(RepoWatchAppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
 
     var body: some Scene {
