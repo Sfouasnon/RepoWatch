@@ -164,8 +164,13 @@ struct RepositoryScanner: Sendable {
         )
 
         let expectedUpstreamSHA = upstreamSHA
+        let expectedUpstreamBranch = branch.isEmpty ? nil : branch
         async let vercelResult = repository.checkVercel
-            ? scanVercel(at: root, expectedSHA: expectedUpstreamSHA)
+            ? scanVercel(
+                at: root,
+                expectedSHA: expectedUpstreamSHA,
+                expectedBranch: expectedUpstreamBranch
+            )
             : inactive(.vercel, title: "Vercel check disabled")
         async let supabaseResult = repository.checkSupabase
             ? scanSupabase(at: root)
@@ -216,7 +221,11 @@ struct RepositoryScanner: Sendable {
         )
     }
 
-    private func scanVercel(at root: String, expectedSHA: String?) async -> IntegrationResult {
+    private func scanVercel(
+        at root: String,
+        expectedSHA: String?,
+        expectedBranch: String?
+    ) async -> IntegrationResult {
         let projectFile = URL(fileURLWithPath: root)
             .appendingPathComponent(".vercel/project.json")
         guard FileManager.default.fileExists(atPath: projectFile.path) else {
@@ -285,43 +294,15 @@ struct RepositoryScanner: Sendable {
         let state = (deployment["readyState"] as? String)
             ?? (deployment["state"] as? String)
             ?? "UNKNOWN"
-        if ["ERROR", "CANCELED"].contains(state.uppercased()) {
-            return IntegrationResult(
-                kind: .vercel,
-                status: .red,
-                title: "Production deployment failed",
-                detail: "The latest production deployment is \(state.lowercased()).",
-                isActive: true
-            )
-        }
-
         let metadata = deployment["meta"] as? [String: Any]
         let deployedSHA = metadata?["githubCommitSha"] as? String
-        if let expectedSHA, let deployedSHA {
-            if expectedSHA == deployedSHA {
-                return IntegrationResult(
-                    kind: .vercel,
-                    status: .green,
-                    title: "Production matches GitHub",
-                    detail: "Vercel is ready at \(shortSHA(deployedSHA)).",
-                    isActive: true
-                )
-            }
-            return IntegrationResult(
-                kind: .vercel,
-                status: .yellow,
-                title: "GitHub is not deployed to production",
-                detail: "Production is at \(shortSHA(deployedSHA)); GitHub is at \(shortSHA(expectedSHA)).",
-                isActive: true
-            )
-        }
-
-        return IntegrationResult(
-            kind: .vercel,
-            status: state.uppercased() == "READY" ? .green : .yellow,
-            title: state.uppercased() == "READY" ? "Production is ready" : "Production is \(state.lowercased())",
-            detail: "Deployment health is known, but Git commit metadata was unavailable for comparison.",
-            isActive: true
+        let deployedBranch = metadata?["githubCommitRef"] as? String
+        return IntegrationStatusClassifier.vercelDeployment(
+            state: state,
+            expectedSHA: expectedSHA,
+            expectedBranch: expectedBranch,
+            deployedSHA: deployedSHA,
+            deployedBranch: deployedBranch
         )
     }
 
@@ -335,25 +316,13 @@ struct RepositoryScanner: Sendable {
             return inactive(.supabase, title: "No Supabase project detected")
         }
 
-        guard await runner.isAvailable("supabase") else {
-            return IntegrationResult(
-                kind: .supabase,
-                status: .yellow,
-                title: "Supabase CLI unavailable",
-                detail: "Install and authenticate the Supabase CLI to compare local and linked migration histories.",
-                isActive: true
-            )
-        }
-
         let projectRef = supabaseDirectory.appendingPathComponent(".temp/project-ref")
         guard FileManager.default.fileExists(atPath: projectRef.path) else {
-            return IntegrationResult(
-                kind: .supabase,
-                status: .yellow,
-                title: "Supabase project is not linked",
-                detail: "Link this working tree to its intended Supabase project before remote migration checks can run.",
-                isActive: true
-            )
+            return IntegrationStatusClassifier.supabaseNotLinked
+        }
+
+        guard await runner.isAvailable("supabase") else {
+            return IntegrationStatusClassifier.supabaseCLIUnavailable
         }
 
         let result = await runner.run(
@@ -550,14 +519,102 @@ struct RepositoryScanner: Sendable {
         return value.isEmpty ? nil : value
     }
 
-    private func shortSHA(_ sha: String) -> String {
-        String(sha.prefix(8))
-    }
-
     private func cleanError(_ result: CommandResult) -> String {
         if result.timedOut { return "The command timed out." }
         let raw = result.stderr.isEmpty ? result.stdout : result.stderr
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? "The command exited with status \(result.exitCode)." : cleaned
+    }
+}
+
+enum IntegrationStatusClassifier {
+    static func vercelDeployment(
+        state: String,
+        expectedSHA: String?,
+        expectedBranch: String?,
+        deployedSHA: String?,
+        deployedBranch: String?
+    ) -> IntegrationResult {
+        let normalizedState = state.uppercased()
+        if ["ERROR", "CANCELED"].contains(normalizedState) {
+            return IntegrationResult(
+                kind: .vercel,
+                status: .red,
+                title: "Production deployment failed",
+                detail: "The latest production deployment is \(state.lowercased()).",
+                isActive: true
+            )
+        }
+
+        let currentBranch = normalizedBranch(expectedBranch)
+        let productionBranch = normalizedBranch(deployedBranch)
+        if let currentBranch, let productionBranch, currentBranch != productionBranch {
+            let ready = normalizedState == "READY"
+            return IntegrationResult(
+                kind: .vercel,
+                status: ready ? .green : .yellow,
+                title: ready
+                    ? "Production is ready on \(productionBranch)"
+                    : "Production is \(state.lowercased()) on \(productionBranch)",
+                detail: "Current branch \(currentBranch) is not the production branch, so RepoWatch did not compare their commit SHAs.",
+                isActive: true
+            )
+        }
+
+        if let expectedSHA, let deployedSHA {
+            if expectedSHA == deployedSHA {
+                return IntegrationResult(
+                    kind: .vercel,
+                    status: .green,
+                    title: "Production matches GitHub",
+                    detail: "Vercel is ready at \(shortSHA(deployedSHA)).",
+                    isActive: true
+                )
+            }
+            let branchDescription = currentBranch.map { " on \($0)" } ?? ""
+            return IntegrationResult(
+                kind: .vercel,
+                status: .yellow,
+                title: "Production is behind GitHub",
+                detail: "Production\(branchDescription) is at \(shortSHA(deployedSHA)); GitHub is at \(shortSHA(expectedSHA)).",
+                isActive: true
+            )
+        }
+
+        return IntegrationResult(
+            kind: .vercel,
+            status: normalizedState == "READY" ? .green : .yellow,
+            title: normalizedState == "READY" ? "Production is ready" : "Production is \(state.lowercased())",
+            detail: "Deployment health is known, but Git commit metadata was unavailable for comparison.",
+            isActive: true
+        )
+    }
+
+    static let supabaseNotLinked = IntegrationResult(
+        kind: .supabase,
+        status: .unknown,
+        title: "Supabase project is not linked",
+        detail: "Local Supabase files were detected, but no linked project reference exists. Remote migration history was not checked.",
+        isActive: true
+    )
+
+    static let supabaseCLIUnavailable = IntegrationResult(
+        kind: .supabase,
+        status: .unknown,
+        title: "Supabase CLI unavailable",
+        detail: "The project is linked, but the Supabase CLI is unavailable. Remote migration history was not checked.",
+        isActive: true
+    )
+
+    private static func normalizedBranch(_ branch: String?) -> String? {
+        guard var branch, !branch.isEmpty else { return nil }
+        for prefix in ["refs/heads/", "refs/remotes/", "origin/"] where branch.hasPrefix(prefix) {
+            branch.removeFirst(prefix.count)
+        }
+        return branch
+    }
+
+    private static func shortSHA(_ sha: String) -> String {
+        String(sha.prefix(8))
     }
 }

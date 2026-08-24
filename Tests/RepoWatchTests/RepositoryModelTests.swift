@@ -60,6 +60,53 @@ struct RepositoryModelTests {
         #expect(repository.updatedDate != nil)
     }
 
+    @Test func vercelProductionOnDifferentBranchIsHealthy() {
+        let result = IntegrationStatusClassifier.vercelDeployment(
+            state: "READY",
+            expectedSHA: "bb92656b964321654149a121de110a6324f43911",
+            expectedBranch: "FirstUpdate",
+            deployedSHA: "70443f9721aa3e15b1a22e94c0ce8ab255506600",
+            deployedBranch: "main"
+        )
+
+        #expect(result.status == .green)
+        #expect(result.title == "Production is ready on main")
+        #expect(result.detail.contains("FirstUpdate is not the production branch"))
+    }
+
+    @Test func vercelMismatchOnSameBranchStillNeedsReview() {
+        let result = IntegrationStatusClassifier.vercelDeployment(
+            state: "READY",
+            expectedSHA: "bbbbbbbb964321654149a121de110a6324f43911",
+            expectedBranch: "origin/main",
+            deployedSHA: "aaaaaaaa21aa3e15b1a22e94c0ce8ab255506600",
+            deployedBranch: "refs/heads/main"
+        )
+
+        #expect(result.status == .yellow)
+        #expect(result.title == "Production is behind GitHub")
+        #expect(result.detail.contains("on main"))
+    }
+
+    @Test func vercelFailedDeploymentRemainsAnErrorAcrossBranches() {
+        let result = IntegrationStatusClassifier.vercelDeployment(
+            state: "ERROR",
+            expectedSHA: "bbbbbbbb964321654149a121de110a6324f43911",
+            expectedBranch: "feature/new-work",
+            deployedSHA: "aaaaaaaa21aa3e15b1a22e94c0ce8ab255506600",
+            deployedBranch: "main"
+        )
+
+        #expect(result.status == .red)
+        #expect(result.title == "Production deployment failed")
+    }
+
+    @Test func unavailableSupabaseChecksAreInformational() {
+        #expect(IntegrationStatusClassifier.supabaseNotLinked.status == .unknown)
+        #expect(IntegrationStatusClassifier.supabaseCLIUnavailable.status == .unknown)
+        #expect(StoplightStatus.worst([.green, IntegrationStatusClassifier.supabaseNotLinked.status]) == .green)
+    }
+
     @Test func deterministicRecommendationsRecognizeGeneratedViteFilesAndLockfiles() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("RepoWatchRecommendationTests-\(UUID().uuidString)", isDirectory: true)
