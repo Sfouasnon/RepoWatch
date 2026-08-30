@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var searchText = ""
 
     var body: some View {
         List(selection: $model.selectedRepositoryID) {
@@ -15,7 +16,7 @@ struct SidebarView: View {
             }
 
             Section("Projects") {
-                ForEach(model.repositories) { repository in
+                ForEach(filteredRepositories) { repository in
                     let snapshot = model.snapshot(for: repository)
                     HStack(spacing: 10) {
                         StatusDot(status: snapshot.status)
@@ -46,5 +47,15 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .navigationTitle("RepoWatch")
+        .searchable(text: $searchText, prompt: "Find projects")
+    }
+
+    private var filteredRepositories: [RepositoryRecord] {
+        guard !searchText.isEmpty else { return model.repositories }
+        return model.repositories.filter {
+            $0.name.localizedCaseInsensitiveContains(searchText)
+                || $0.path.localizedCaseInsensitiveContains(searchText)
+                || (model.snapshot(for: $0).branch?.localizedCaseInsensitiveContains(searchText) ?? false)
+        }
     }
 }

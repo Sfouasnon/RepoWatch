@@ -13,7 +13,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "RepoWatchApp",
-            path: "Sources/RepoWatchApp"
+            path: "Sources/RepoWatchApp",
+            resources: [
+                .copy("Resources/AppIcon.icns")
+            ]
         ),
         .testTarget(
             name: "RepoWatchTests",

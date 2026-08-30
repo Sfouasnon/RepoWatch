@@ -70,6 +70,16 @@ struct GitHubRepositoriesView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            if model.gitHubAuthState.isAuthenticated {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Label(model.gitHubAuthState.login.map { "@\($0)" } ?? "Authenticated", systemImage: "checkmark.shield.fill")
+                        .foregroundStyle(StoplightStatus.green.color)
+                    Text(model.gitHubAuthState.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Button("Configure Git", systemImage: "key") { model.configureGitHubCredentials() }
+            } else {
+                Button("Sign In Securely…", systemImage: "person.badge.key") { model.beginGitHubSignIn() }
+            }
             if model.isScanningGitHub {
                 ProgressView().controlSize(.small)
             }

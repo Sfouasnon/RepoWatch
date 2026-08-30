@@ -43,3 +43,19 @@ struct GitHubCloneResult: Sendable {
     let repository: GitHubRepository
     let localURL: URL
 }
+
+struct GitHubAuthState: Sendable {
+    let isCLIAvailable: Bool
+    let isAuthenticated: Bool
+    let login: String?
+    let scopes: [String]
+    let detail: String
+
+    static let unknown = GitHubAuthState(
+        isCLIAvailable: false,
+        isAuthenticated: false,
+        login: nil,
+        scopes: [],
+        detail: "GitHub authentication has not been checked."
+    )
+}

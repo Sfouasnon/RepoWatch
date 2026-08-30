@@ -2,6 +2,7 @@ import Foundation
 
 enum GitActionKind: String, CaseIterable, Identifiable {
     case status
+    case locks
     case stage
     case commit
     case push
@@ -9,12 +10,14 @@ enum GitActionKind: String, CaseIterable, Identifiable {
     case merge
     case squash
     case pullRequest
+    case fastForward
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .status: "Git Status"
+        case .locks: "Git Locks"
         case .stage: "Add Files"
         case .commit: "Commit"
         case .push: "Push"
@@ -22,12 +25,14 @@ enum GitActionKind: String, CaseIterable, Identifiable {
         case .merge: "Merge"
         case .squash: "Squash Merge"
         case .pullRequest: "Open Pull Request"
+        case .fastForward: "Update Branch"
         }
     }
 
     var symbol: String {
         switch self {
         case .status: "list.bullet.rectangle"
+        case .locks: "lock.trianglebadge.exclamationmark"
         case .stage: "plus.rectangle.on.folder"
         case .commit: "checkmark.seal"
         case .push: "arrow.up.circle"
@@ -35,12 +40,14 @@ enum GitActionKind: String, CaseIterable, Identifiable {
         case .merge: "arrow.triangle.merge"
         case .squash: "arrow.down.to.line.compact"
         case .pullRequest: "arrow.triangle.pull"
+        case .fastForward: "arrow.down.circle"
         }
     }
 
     var confirmationLabel: String {
         switch self {
         case .status: "Close"
+        case .locks: "Remove Verified Stale Locks"
         case .stage: "Add Selected Files"
         case .commit: "Create Commit"
         case .push: "Push Branch"
@@ -48,6 +55,7 @@ enum GitActionKind: String, CaseIterable, Identifiable {
         case .merge: "Merge Branch"
         case .squash: "Squash and Commit"
         case .pullRequest: "Create Draft PR"
+        case .fastForward: "Fast-Forward Branch"
         }
     }
 
@@ -77,6 +85,8 @@ struct GitActionPreview {
     let suggestedBaseBranch: String?
     let canExecute: Bool
     let blocker: String?
+    var stateFingerprint: String? = nil
+    var warnings: [String] = []
 }
 
 struct GitActionInput {

@@ -187,6 +187,51 @@ struct RepositoryIntegrationTests {
         #expect(FileManager.default.fileExists(atPath: recommendation?.targetPath ?? ""))
         #expect(recommendation?.detail.contains("example/ActualProject.git") == true)
     }
+
+    @Test func staleGitLockCanBeReviewedAndRecovered() async throws {
+        let fixture = try GitFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let lock = fixture.working.appendingPathComponent(".git/index.lock")
+        try Data().write(to: lock)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: lock.path)
+
+        let repository = RepositoryRecord(name: "Locked Fixture", path: fixture.working.path)
+        let scannerSnapshot = await RepositoryScanner().scan(repository)
+        #expect(scannerSnapshot.status == .yellow)
+        #expect(scannerSnapshot.findings.contains(where: { $0.title == "Git metadata is locked" }))
+
+        let actions = GitActionService()
+        let preview = await actions.prepare(.locks, for: repository)
+        #expect(preview.canExecute)
+        #expect(preview.files == ["index.lock"])
+        var input = GitActionInput()
+        input.selectedFiles = ["index.lock"]
+        let result = await actions.execute(preview: preview, input: input, repository: repository)
+        #expect(result.succeeded)
+        #expect(!FileManager.default.fileExists(atPath: lock.path))
+    }
+
+    @Test func branchCanOnlyUpdateByFastForward() async throws {
+        let fixture = try GitFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let other = fixture.root.appendingPathComponent("other", isDirectory: true)
+        try runGit(["clone", fixture.remote.path, other.path], in: fixture.root)
+        try runGit(["switch", "feature/fixture"], in: other)
+        try runGit(["config", "user.name", "RepoWatch Tests"], in: other)
+        try runGit(["config", "user.email", "repowatch-tests@example.invalid"], in: other)
+        try Data("upstream\n".utf8).write(to: other.appendingPathComponent("upstream.txt"))
+        try runGit(["add", "upstream.txt"], in: other)
+        try runGit(["commit", "-m", "Add upstream fixture"], in: other)
+        try runGit(["push", "origin", "feature/fixture"], in: other)
+
+        let repository = RepositoryRecord(name: "Behind Fixture", path: fixture.working.path)
+        let actions = GitActionService()
+        let preview = await actions.prepare(.fastForward, for: repository)
+        #expect(preview.canExecute)
+        let result = await actions.execute(preview: preview, input: GitActionInput(), repository: repository)
+        #expect(result.succeeded)
+        #expect(FileManager.default.fileExists(atPath: fixture.working.appendingPathComponent("upstream.txt").path))
+    }
 }
 
 private struct GitFixture {

@@ -9,7 +9,7 @@ struct OverviewView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Project health at a glance")
                         .font(.largeTitle.weight(.bold))
-                    Text("RepoWatch observes. It never commits, pulls, deploys, or changes database state.")
+                    Text("RepoWatch monitors automatically and runs only the Git actions you explicitly preview and confirm. It never deploys or changes database state.")
                         .foregroundStyle(.secondary)
                 }
 
@@ -18,6 +18,17 @@ struct OverviewView: View {
                     SummaryTile(status: .yellow, count: model.counts[.yellow, default: 0])
                     SummaryTile(status: .red, count: model.counts[.red, default: 0])
                     SummaryTile(status: .unknown, count: model.counts[.unknown, default: 0])
+                }
+
+                if model.isAutoUpdating {
+                    Label("Safe sync in progress…", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else if let summary = model.lastAutoUpdateSummary {
+                    Label(summary, systemImage: "arrow.triangle.2.circlepath")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
 
                 if model.repositories.isEmpty {

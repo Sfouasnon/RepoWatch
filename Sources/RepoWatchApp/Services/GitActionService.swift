@@ -2,8 +2,34 @@ import Foundation
 
 struct GitActionService: Sendable {
     private let runner = CommandRunner()
+    private let safety = GitSafetyService()
+    private let coordinator = RepositoryOperationCoordinator.shared
 
     func prepare(
+        _ action: GitActionKind,
+        for repository: RepositoryRecord,
+        targetBranch: String? = nil
+    ) async -> GitActionPreview {
+        await coordinator.withExclusiveAccess(to: repository.path) {
+            var preview = await prepareUnlocked(action, for: repository, targetBranch: targetBranch)
+            if preview.action.isConsequential {
+                preview.stateFingerprint = await safety.fingerprint(repository.path)
+            }
+            if preview.action == .stage || preview.action == .commit {
+                preview.warnings = await changeWarnings(for: preview.files, in: repository.path)
+                let state = await safety.inspect(repository.path)
+                if state.characteristics.contains("Git hooks configured") {
+                    preview.warnings.append("Git hooks are configured. Hooks may run local programs during this action.")
+                }
+                if state.characteristics.contains("Custom Git filters configured") {
+                    preview.warnings.append("Custom Git filters are configured. Adding or checking out files may run local filter programs.")
+                }
+            }
+            return preview
+        }
+    }
+
+    private func prepareUnlocked(
         _ action: GitActionKind,
         for repository: RepositoryRecord,
         targetBranch: String? = nil
@@ -30,9 +56,13 @@ struct GitActionService: Sendable {
         switch action {
         case .status:
             let status = await git(["status", "--short", "--branch"], in: root)
-            let diff = hasCommit
+            let stat = hasCommit
                 ? await git(["diff", "--stat", "HEAD"], in: root)
                 : await git(["diff", "--cached", "--stat"], in: root)
+            let patch = hasCommit
+                ? await git(["diff", "--no-ext-diff", "--no-color", "HEAD"], in: root, timeout: 60)
+                : await git(["diff", "--cached", "--no-ext-diff", "--no-color"], in: root, timeout: 60)
+            let review = [stat.stdout.trimmed, String(patch.stdout.prefix(120_000))].filter { !$0.isEmpty }.joined(separator: "\n\n")
             return GitActionPreview(
                 action: action,
                 repositoryID: repository.id,
@@ -45,11 +75,42 @@ struct GitActionService: Sendable {
                 consequence: "This is a read-only view. Closing it changes nothing.",
                 files: Array(Set(worktreeFiles + stagedFiles)).sorted(),
                 commits: [],
-                diffStat: diff.stdout.trimmed,
+                diffStat: review,
                 availableBranches: branches,
                 suggestedBaseBranch: nil,
                 canExecute: false,
                 blocker: nil
+            )
+
+        case .locks:
+            let state = await safety.inspect(root)
+            let recoverable = state.locks.filter(\.canAttemptRecovery)
+            let details = state.locks.map(\.summary)
+            let blocker: String?
+            if state.locks.isEmpty {
+                blocker = "No Git lock files were found."
+            } else if recoverable.isEmpty {
+                blocker = "No lock is currently eligible for safe recovery. Active or recently changed locks must be left in place."
+            } else {
+                blocker = nil
+            }
+            return GitActionPreview(
+                action: .locks,
+                repositoryID: repository.id,
+                headSHA: head,
+                targetSHA: nil,
+                remoteSHA: nil,
+                currentBranch: branch,
+                title: state.locks.isEmpty ? "No Git locks found" : "Review Git lock ownership",
+                summary: details.joined(separator: "\n"),
+                consequence: "Only selected locks that remain unchanged, are at least five minutes old, and are not open by a visible process will be removed.",
+                files: recoverable.map(\.displayPath),
+                commits: details,
+                diffStat: "",
+                availableBranches: branches,
+                suggestedBaseBranch: nil,
+                canExecute: blocker == nil,
+                blocker: blocker
             )
 
         case .stage:
@@ -74,6 +135,10 @@ struct GitActionService: Sendable {
             )
 
         case .commit:
+            let identity = await git(["var", "GIT_AUTHOR_IDENT"], in: root)
+            guard identity.succeeded else {
+                return blocked(.commit, repository: repository, head: head, branch: branch, title: "Git identity required", reason: "Configure user.name and user.email before committing. \(errorText(identity))", branches: branches)
+            }
             let diff = await git(["diff", "--cached", "--stat"], in: root)
             return GitActionPreview(
                 action: action,
@@ -99,6 +164,12 @@ struct GitActionService: Sendable {
                 return blocked(.push, repository: repository, head: head, branch: branch, title: "Initial commit required", reason: "Add the intended files and create the first local commit before publishing this repository.")
             }
             return await preparePush(repository: repository, head: head, branch: branch, branches: branches)
+
+        case .fastForward:
+            guard hasCommit else {
+                return blocked(.fastForward, repository: repository, head: head, branch: branch, title: "Initial commit required", reason: "A branch with history is required before it can be updated.")
+            }
+            return await prepareFastForward(repository: repository, head: head, branch: branch, branches: branches, worktreeFiles: worktreeFiles)
 
         case .branch:
             return GitActionPreview(
@@ -154,6 +225,16 @@ struct GitActionService: Sendable {
         input: GitActionInput,
         repository: RepositoryRecord
     ) async -> GitActionResult {
+        await coordinator.withExclusiveAccess(to: repository.path) {
+            await executeUnlocked(preview: preview, input: input, repository: repository)
+        }
+    }
+
+    private func executeUnlocked(
+        preview: GitActionPreview,
+        input: GitActionInput,
+        repository: RepositoryRecord
+    ) async -> GitActionResult {
         let branch = (await git(["branch", "--show-current"], in: repository.path)).stdout.trimmed
         let currentHead = await repositoryRevision(in: repository.path, branch: branch)
         guard currentHead == preview.headSHA else {
@@ -163,10 +244,29 @@ struct GitActionService: Sendable {
                 detail: "HEAD changed after the preview. RepoWatch refused the action; review a fresh preview."
             )
         }
+        if preview.action.isConsequential, let expected = preview.stateFingerprint {
+            let current = await safety.fingerprint(repository.path)
+            guard current == expected else {
+                return GitActionResult(succeeded: false, title: "Repository changed", detail: "Files, staging, or repository state changed after the preview. RepoWatch refused the action; review a fresh preview.")
+            }
+        }
+
+        if preview.action != .locks {
+            let state = await safety.inspect(repository.path)
+            if !state.locks.isEmpty {
+                return GitActionResult(succeeded: false, title: "Git repository is locked", detail: state.locks.map(\.summary).joined(separator: "\n"))
+            }
+            if !state.operationsInProgress.isEmpty, preview.action != .status {
+                return GitActionResult(succeeded: false, title: "Git operation in progress", detail: "Finish or abort \(state.operationsInProgress.joined(separator: ", ")) before running this action.")
+            }
+        }
 
         switch preview.action {
         case .status:
             return GitActionResult(succeeded: true, title: "No changes made", detail: "Status was read only.")
+        case .locks:
+            let result = await safety.recoverLocks(input.selectedFiles, in: repository.path)
+            return GitActionResult(succeeded: result.succeeded, title: result.title, detail: result.detail)
         case .stage:
             return await executeStage(preview: preview, input: input, repository: repository)
         case .commit:
@@ -179,7 +279,59 @@ struct GitActionService: Sendable {
             return await executeMerge(preview: preview, input: input, repository: repository)
         case .pullRequest:
             return await executePullRequest(preview: preview, input: input, repository: repository)
+        case .fastForward:
+            let result = await git(["merge", "--ff-only", "@{upstream}"], in: repository.path, timeout: 120)
+            return actionResult(result, successTitle: "Branch updated", successDetail: "\(preview.currentBranch) was fast-forwarded to its upstream without creating a merge commit.")
         }
+    }
+
+    private func prepareFastForward(
+        repository: RepositoryRecord,
+        head: String,
+        branch: String,
+        branches: [String],
+        worktreeFiles: [String]
+    ) async -> GitActionPreview {
+        // Untracked files do not block a fast-forward: Git itself refuses the
+        // update if an incoming file would overwrite an untracked one.
+        let trackedChanges = nullSeparated((await git(["diff", "--name-only", "-z"], in: repository.path)).stdout)
+        let staged = await stagedFiles(in: repository.path)
+        guard trackedChanges.isEmpty, staged.isEmpty else {
+            return blocked(.fastForward, repository: repository, head: head, branch: branch, title: "Modified files present", reason: "Commit or set aside modified or staged files before updating this branch. Untracked files never block an update.", branches: branches)
+        }
+        let fetch = await git(["fetch", "--quiet", "--no-tags", "origin"], in: repository.path, timeout: 60)
+        guard fetch.succeeded else {
+            return blocked(.fastForward, repository: repository, head: head, branch: branch, title: "GitHub refresh failed", reason: errorText(fetch), branches: branches)
+        }
+        let upstream = await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: repository.path)
+        guard upstream.succeeded else {
+            return blocked(.fastForward, repository: repository, head: head, branch: branch, title: "No upstream branch", reason: "Publish or configure an upstream branch before updating.", branches: branches)
+        }
+        let name = upstream.stdout.trimmed
+        let counts = (await git(["rev-list", "--left-right", "--count", "HEAD...\(name)"], in: repository.path)).stdout
+            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+        let ahead = counts.first.flatMap { Int($0) } ?? 0
+        let behind = counts.dropFirst().first.flatMap { Int($0) } ?? 0
+        let blocker = ahead > 0 ? "Local and upstream history cannot be fast-forwarded safely." : (behind == 0 ? "This branch is already up to date." : nil)
+        let commits = lines((await git(["log", "--oneline", "HEAD..\(name)"], in: repository.path)).stdout)
+        return GitActionPreview(
+            action: .fastForward,
+            repositoryID: repository.id,
+            headSHA: head,
+            targetSHA: nil,
+            remoteSHA: nil,
+            currentBranch: branch,
+            title: "Fast-forward \(branch)",
+            summary: "\(behind) upstream commit(s) are ready to apply",
+            consequence: "The local branch will move forward to \(name). Untracked files are preserved, and no merge commit, rebase, push, or force operation will occur.",
+            files: [],
+            commits: commits,
+            diffStat: (await git(["diff", "--stat", "HEAD..\(name)"], in: repository.path)).stdout.trimmed,
+            availableBranches: branches,
+            suggestedBaseBranch: nil,
+            canExecute: blocker == nil,
+            blocker: blocker
+        )
     }
 
     private func preparePush(
@@ -344,6 +496,11 @@ struct GitActionService: Sendable {
             return blocked(.pullRequest, repository: repository, head: head, branch: branch, title: "GitHub authentication required", reason: errorText(auth))
         }
 
+        let existing = await runner.run("gh", arguments: ["pr", "view", "--json", "url,state", "--jq", ".url + \" (\" + .state + \")\""], in: repository.path, timeout: 30)
+        if existing.succeeded, !existing.stdout.trimmed.isEmpty {
+            return blocked(.pullRequest, repository: repository, head: head, branch: branch, title: "Pull request already exists", reason: existing.stdout.trimmed, branches: branches)
+        }
+
         let upstream = await git(["rev-parse", "@{upstream}"], in: repository.path)
         guard upstream.succeeded, upstream.stdout.trimmed == head else {
             return blocked(.pullRequest, repository: repository, head: head, branch: branch, title: "Push this branch first", reason: "Draft PR creation requires the current HEAD to already exist on its upstream branch.")
@@ -477,6 +634,10 @@ struct GitActionService: Sendable {
             }
             let commitMessage = message.isEmpty ? "Squash merge \(target) into \(preview.currentBranch)" : message
             let commit = await git(["commit", "-m", commitMessage], in: repository.path, timeout: 90)
+            if !commit.succeeded {
+                _ = await git(["reset", "--merge", preview.headSHA], in: repository.path)
+                return GitActionResult(succeeded: false, title: "Squash commit failed and was rolled back", detail: errorText(commit))
+            }
             return actionResult(commit, successTitle: "Squash merge committed", successDetail: "Changes were combined into one local commit. Safety branch: \(safetyName). Nothing was pushed.")
         }
 
@@ -511,15 +672,15 @@ struct GitActionService: Sendable {
     }
 
     private func unstagedAndUntrackedFiles(in root: String) async -> [String] {
-        async let trackedResult = git(["diff", "--name-only"], in: root)
-        async let untrackedResult = git(["ls-files", "--others", "--exclude-standard"], in: root)
-        let tracked = await lines(trackedResult.stdout)
-        let untracked = await lines(untrackedResult.stdout)
+        async let trackedResult = git(["diff", "--name-only", "-z"], in: root)
+        async let untrackedResult = git(["ls-files", "-z", "--others", "--exclude-standard"], in: root)
+        let tracked = await nullSeparated(trackedResult.stdout)
+        let untracked = await nullSeparated(untrackedResult.stdout)
         return Array(Set(tracked + untracked)).sorted()
     }
 
     private func stagedFiles(in root: String) async -> [String] {
-        lines((await git(["diff", "--cached", "--name-only"], in: root)).stdout).sorted()
+        nullSeparated((await git(["diff", "--cached", "--name-only", "-z"], in: root)).stdout).sorted()
     }
 
     private func availableBranches(in root: String, excluding current: String) async -> [String] {
@@ -589,7 +750,28 @@ struct GitActionService: Sendable {
         text.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     }
 
+    private func nullSeparated(_ text: String) -> [String] {
+        text.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    private func changeWarnings(for files: [String], in root: String) async -> [String] {
+        let sensitiveNames = [".env", "credential", "credentials", "secret", "private", ".pem", ".p12", "id_rsa", "id_ed25519"]
+        var warnings: [String] = []
+        for file in files.prefix(500) {
+            let lower = file.lowercased()
+            if sensitiveNames.contains(where: { lower.contains($0) }) && !lower.hasSuffix(".example") {
+                warnings.append("Possible secret-bearing file: \(file). Verify that it is safe to commit.")
+            }
+            let url = URL(fileURLWithPath: root).appendingPathComponent(file)
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize, size > 10 * 1024 * 1024 {
+                warnings.append("Large file: \(file) is \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)). Consider Git LFS.")
+            }
+        }
+        return Array(Set(warnings)).sorted()
+    }
+
     private func errorText(_ result: CommandResult) -> String {
+        if result.cancelled { return "The command was cancelled." }
         if result.timedOut { return "The command timed out." }
         let value = (result.stderr.isEmpty ? result.stdout : result.stderr).trimmed
         return value.isEmpty ? "The command exited with status \(result.exitCode)." : value

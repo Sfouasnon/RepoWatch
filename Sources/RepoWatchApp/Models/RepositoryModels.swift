@@ -128,6 +128,15 @@ struct RepositoryRecord: Identifiable, Codable, Hashable {
     let addedAt: Date
     var checkVercel: Bool
     var checkSupabase: Bool
+    /// Optional so previously persisted records keep decoding; nil means enabled.
+    var autoUpdate: Bool?
+
+    /// Whether this repository participates in safe auto-updates (default on;
+    /// the global auto-update setting still gates automatic runs).
+    var autoUpdateEnabled: Bool {
+        get { autoUpdate ?? true }
+        set { autoUpdate = newValue }
+    }
 
     init(
         id: UUID = UUID(),
@@ -135,7 +144,8 @@ struct RepositoryRecord: Identifiable, Codable, Hashable {
         path: String,
         addedAt: Date = Date(),
         checkVercel: Bool = true,
-        checkSupabase: Bool = true
+        checkSupabase: Bool = true,
+        autoUpdate: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -143,6 +153,7 @@ struct RepositoryRecord: Identifiable, Codable, Hashable {
         self.addedAt = addedAt
         self.checkVercel = checkVercel
         self.checkSupabase = checkSupabase
+        self.autoUpdate = autoUpdate
     }
 }
 
@@ -221,10 +232,15 @@ struct PersistedState: Codable {
     var repositories: [RepositoryRecord]
     var snapshots: [RepositorySnapshot]
     var scanInterval: ScanInterval
+    var snapshotHistory: [RepositorySnapshot]? = nil
+    var notificationsEnabled: Bool? = nil
+    var autoUpdateEnabled: Bool? = nil
 
     static let empty = PersistedState(
         repositories: [],
         snapshots: [],
-        scanInterval: .manual
+        scanInterval: .manual,
+        snapshotHistory: [],
+        notificationsEnabled: false
     )
 }

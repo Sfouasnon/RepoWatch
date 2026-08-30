@@ -20,6 +20,7 @@ struct RepositoryDetailView: View {
                 metrics
                 integrations
                 findings
+                history
                 settings
             }
             .padding(28)
@@ -226,6 +227,28 @@ struct RepositoryDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var history: some View {
+        let entries = Array((model.snapshotHistory[repository.id] ?? []).suffix(8).reversed())
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Recent health changes").font(.title2.weight(.semibold))
+                ForEach(entries) { entry in
+                    HStack(spacing: 10) {
+                        StatusDot(status: entry.status, size: 9)
+                        Text(entry.scannedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption.monospaced())
+                            .frame(width: 145, alignment: .leading)
+                        Text(entry.summary).font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }
+    }
+
     private var settings: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Higher-level checks")
@@ -239,6 +262,11 @@ struct RepositoryDetailView: View {
                 title: "Supabase migrations",
                 detail: "Compare local migration files with the linked remote migration history.",
                 isOn: binding(for: \RepositoryRecord.checkSupabase)
+            )
+            ToggleRow(
+                title: "Safe auto-sync",
+                detail: "Allow Sync All and post-scan auto-syncs to fast-forward this repository when it is strictly behind, and to publish committed work without force. Never stages, commits, merges, or rebases; protected branches are never overwritten.",
+                isOn: binding(for: \RepositoryRecord.autoUpdateEnabled)
             )
         }
     }

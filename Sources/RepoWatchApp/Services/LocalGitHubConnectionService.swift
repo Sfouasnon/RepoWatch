@@ -7,6 +7,7 @@ struct LocalGitHubConnectionPreview: Sendable {
     let branchName: String
     let initializesGit: Bool
     let localEntryCount: Int
+    let remoteStateDescription: String
     let canConnect: Bool
     let blocker: String?
 
@@ -30,8 +31,18 @@ struct LocalGitHubConnectionResult: Sendable {
 
 struct LocalGitHubConnectionService: Sendable {
     private let runner = CommandRunner()
+    private let coordinator = RepositoryOperationCoordinator.shared
 
     func prepare(
+        local repository: RepositoryRecord,
+        remote: GitHubRepository
+    ) async -> LocalGitHubConnectionPreview {
+        await coordinator.withExclusiveAccess(to: repository.path) {
+            await prepareUnlocked(local: repository, remote: remote)
+        }
+    }
+
+    private func prepareUnlocked(
         local repository: RepositoryRecord,
         remote: GitHubRepository
     ) async -> LocalGitHubConnectionPreview {
@@ -44,8 +55,29 @@ struct LocalGitHubConnectionService: Sendable {
         guard !remote.isArchived else {
             return blocked(repository, remote: remote, reason: "Archived GitHub repositories cannot be connected.")
         }
-        guard remote.isEmpty else {
-            return blocked(repository, remote: remote, reason: "This GitHub repository already contains history. Clone it into a new folder instead of attaching it to an unrelated local project.")
+
+        // Verify emptiness against GitHub right now instead of trusting cached
+        // inventory metadata, which can be stale or unavailable.
+        let remoteState = await git(
+            ["ls-remote", "--heads", "--tags", remote.url],
+            in: path,
+            timeout: 60
+        )
+        guard remoteState.succeeded else {
+            return blocked(
+                repository,
+                remote: remote,
+                reason: "GitHub could not be checked: \(errorText(remoteState))",
+                remoteStateDescription: "Unreachable"
+            )
+        }
+        guard remoteState.stdout.trimmed.isEmpty else {
+            return blocked(
+                repository,
+                remote: remote,
+                reason: "This GitHub repository already contains history. Clone it into a new folder instead of attaching it to an unrelated local project.",
+                remoteStateDescription: "Contains history"
+            )
         }
 
         let gitCheck = await git(["rev-parse", "--is-inside-work-tree"], in: path)
@@ -77,12 +109,19 @@ struct LocalGitHubConnectionService: Sendable {
             branchName: branch,
             initializesGit: !hasGit,
             localEntryCount: entries,
+            remoteStateDescription: "Empty (verified moments ago)",
             canConnect: true,
             blocker: nil
         )
     }
 
     func connect(_ preview: LocalGitHubConnectionPreview) async -> LocalGitHubConnectionResult {
+        await coordinator.withExclusiveAccess(to: preview.localPath) {
+            await connectUnlocked(preview)
+        }
+    }
+
+    private func connectUnlocked(_ preview: LocalGitHubConnectionPreview) async -> LocalGitHubConnectionResult {
         guard preview.canConnect else {
             return LocalGitHubConnectionResult(succeeded: false, title: "Connection blocked", detail: preview.blocker ?? "Review the connection preview.")
         }
@@ -120,7 +159,13 @@ struct LocalGitHubConnectionService: Sendable {
         }
 
         let origin = await git(["remote", "add", "origin", preview.remote.url], in: preview.localPath)
-        guard origin.succeeded else { return failed("Origin could not be added", origin) }
+        guard origin.succeeded else {
+            if preview.initializesGit {
+                let createdMetadata = URL(fileURLWithPath: preview.localPath).appendingPathComponent(".git")
+                try? FileManager.default.removeItem(at: createdMetadata)
+            }
+            return failed("Origin could not be added", origin)
+        }
 
         return LocalGitHubConnectionResult(
             succeeded: true,
@@ -132,7 +177,8 @@ struct LocalGitHubConnectionService: Sendable {
     private func blocked(
         _ repository: RepositoryRecord,
         remote: GitHubRepository,
-        reason: String
+        reason: String,
+        remoteStateDescription: String = "Not verified"
     ) -> LocalGitHubConnectionPreview {
         LocalGitHubConnectionPreview(
             repositoryID: repository.id,
@@ -141,6 +187,7 @@ struct LocalGitHubConnectionService: Sendable {
             branchName: remote.defaultBranchName ?? "main",
             initializesGit: false,
             localEntryCount: 0,
+            remoteStateDescription: remoteStateDescription,
             canConnect: false,
             blocker: reason
         )

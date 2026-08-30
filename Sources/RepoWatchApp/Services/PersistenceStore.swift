@@ -22,14 +22,29 @@ struct PersistenceStore {
     }
 
     func load() -> PersistedState {
-        guard let data = try? Data(contentsOf: stateURL) else {
-            return .empty
+        if let data = try? Data(contentsOf: stateURL),
+           let state = try? decoder.decode(PersistedState.self, from: data) {
+            return state
         }
-        return (try? decoder.decode(PersistedState.self, from: data)) ?? .empty
+        let backupURL = stateURL.appendingPathExtension("backup")
+        if let data = try? Data(contentsOf: backupURL),
+           let state = try? decoder.decode(PersistedState.self, from: data) {
+            return state
+        }
+        return .empty
     }
 
-    func save(_ state: PersistedState) {
-        guard let data = try? encoder.encode(state) else { return }
-        try? data.write(to: stateURL, options: .atomic)
+    @discardableResult
+    func save(_ state: PersistedState) -> String? {
+        do {
+            let data = try encoder.encode(state)
+            if let existing = try? Data(contentsOf: stateURL) {
+                try existing.write(to: stateURL.appendingPathExtension("backup"), options: .atomic)
+            }
+            try data.write(to: stateURL, options: .atomic)
+            return nil
+        } catch {
+            return "RepoWatch could not save its monitoring state: \(error.localizedDescription)"
+        }
     }
 }

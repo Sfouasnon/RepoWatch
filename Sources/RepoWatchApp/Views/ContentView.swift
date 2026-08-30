@@ -28,6 +28,9 @@ struct ContentView: View {
                             Text(interval.label).tag(interval)
                         }
                     }
+                    Divider()
+                    Toggle("Notify when health worsens", isOn: $model.notificationsEnabled)
+                    Toggle("Auto-sync after scans", isOn: $model.autoUpdateEnabled)
                 } label: {
                     Label(model.scanInterval.label, systemImage: "clock.arrow.circlepath")
                 }
@@ -39,6 +42,14 @@ struct ContentView: View {
                     Label("Scan All", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.repositories.isEmpty)
+
+                Button {
+                    model.syncAll()
+                } label: {
+                    Label(syncAllTitle, systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(model.repositories.isEmpty || model.isAutoUpdating)
+                .help("Safely sync every eligible repository: fast-forward the ones behind GitHub and publish committed work without force. Never stages, commits, merges, or rebases.")
 
                 Button {
                     showingGitHubRepositories = true
@@ -81,6 +92,22 @@ struct ContentView: View {
             GitHubRepositoriesView()
                 .environmentObject(model)
         }
+        .alert("RepoWatch state", isPresented: Binding(
+            get: { model.persistenceError != nil },
+            set: { if !$0 { model.persistenceError = nil } }
+        )) {
+            Button("OK") { model.persistenceError = nil }
+        } message: {
+            Text(model.persistenceError ?? "")
+        }
+        .alert("Sync All", isPresented: Binding(
+            get: { model.autoUpdateReport != nil },
+            set: { if !$0 { model.autoUpdateReport = nil } }
+        )) {
+            Button("OK") { model.autoUpdateReport = nil }
+        } message: {
+            Text(model.autoUpdateReport ?? "")
+        }
         .task {
             if !model.repositories.isEmpty {
                 model.scanAll()
@@ -95,16 +122,21 @@ struct ContentView: View {
         }
     }
 
+    private var syncAllTitle: String {
+        let count = model.updateEligibleRepositories.count + model.publishEligibleRepositories.count
+        return count > 0 ? "Sync All (\(count))" : "Sync All"
+    }
+
     private func chooseRepository() {
         let panel = NSOpenPanel()
         panel.title = "Add a Git repository"
         panel.prompt = "Add Project"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canCreateDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
-            model.addRepository(at: url)
+        if panel.runModal() == .OK {
+            panel.urls.forEach { model.addRepository(at: $0) }
         }
     }
 }

@@ -19,4 +19,5 @@ sips -z 512 512 "$source_image" --out "$iconset_dir/icon_512x512.png" >/dev/null
 sips -z 1024 1024 "$source_image" --out "$iconset_dir/icon_512x512@2x.png" >/dev/null
 
 iconutil -c icns "$iconset_dir" -o "$project_dir/Resources/AppIcon.icns"
+cp "$project_dir/Resources/AppIcon.icns" "$project_dir/Sources/RepoWatchApp/Resources/AppIcon.icns"
 echo "$project_dir/Resources/AppIcon.icns"

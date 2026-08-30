@@ -132,4 +132,17 @@ struct RepositoryModelTests {
         #expect(lockfile?.targetPath == "package-lock.json")
         #expect(lockfile?.detail.contains("without its dependency manifest") == true)
     }
+
+    @Test func commandRunnerBoundsVerboseTimedOutCommandsAndSupportsCancellation() async {
+        let runner = CommandRunner()
+        let verbose = await runner.run("yes", timeout: 0.2)
+        #expect(verbose.timedOut)
+        #expect(verbose.stdout.utf8.count <= 4 * 1024 * 1024)
+
+        let task = Task { await runner.run("sleep", arguments: ["10"], timeout: 30) }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let cancelled = await task.value
+        #expect(cancelled.cancelled)
+    }
 }

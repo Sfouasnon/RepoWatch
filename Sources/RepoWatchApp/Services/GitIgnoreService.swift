@@ -43,8 +43,15 @@ enum GitIgnoreSelectionError: LocalizedError {
 
 struct GitIgnoreService: Sendable {
     private let runner = CommandRunner()
+    private let coordinator = RepositoryOperationCoordinator.shared
 
     func prepare(for repository: RepositoryRecord) async -> GitIgnorePreview {
+        await coordinator.withExclusiveAccess(to: repository.path) {
+            await prepareUnlocked(for: repository)
+        }
+    }
+
+    private func prepareUnlocked(for repository: RepositoryRecord) async -> GitIgnorePreview {
         let rootResult = await git(["rev-parse", "--show-toplevel"], in: repository.path)
         guard rootResult.succeeded else {
             return blocked(repository, reason: "Connect or initialize this folder as a Git repository first.")
@@ -91,6 +98,12 @@ struct GitIgnoreService: Sendable {
     }
 
     func save(_ contents: String, from preview: GitIgnorePreview) async -> GitIgnoreResult {
+        await coordinator.withExclusiveAccess(to: preview.repositoryRoot) {
+            await saveUnlocked(contents, from: preview)
+        }
+    }
+
+    private func saveUnlocked(_ contents: String, from preview: GitIgnorePreview) async -> GitIgnoreResult {
         guard preview.canEdit else {
             return GitIgnoreResult(succeeded: false, title: "Git Ignore unavailable", detail: preview.blocker ?? "Prepare a fresh preview.")
         }

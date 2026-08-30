@@ -6,10 +6,25 @@ final class RepoWatchAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
-        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let icon = NSImage(contentsOf: iconURL) {
+        if let iconURL = Self.appIconURL, let icon = NSImage(contentsOf: iconURL) {
             NSApplication.shared.applicationIconImage = icon
         }
+    }
+
+    /// The packaged app finds AppIcon.icns in its bundle; `swift run` and bare
+    /// debug binaries find it in the SwiftPM resource bundle that is built next
+    /// to the executable. Never crashes if neither exists.
+    private static var appIconURL: URL? {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            return url
+        }
+        guard let executableDirectory = Bundle.main.executableURL?.deletingLastPathComponent() else {
+            return nil
+        }
+        let candidate = executableDirectory
+            .appendingPathComponent("RepoWatch_RepoWatchApp.bundle")
+            .appendingPathComponent("AppIcon.icns")
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 }
 

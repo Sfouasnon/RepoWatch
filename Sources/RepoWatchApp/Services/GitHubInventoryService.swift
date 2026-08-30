@@ -52,26 +52,24 @@ struct GitHubInventoryService: Sendable {
         }
         let owner = account.stdout.trimmed
 
-        let fields = [
-            "name",
-            "nameWithOwner",
-            "url",
-            "sshUrl",
-            "isPrivate",
-            "isArchived",
-            "isFork",
-            "isEmpty",
-            "defaultBranchRef",
-            "pushedAt",
-            "updatedAt",
-            "description",
-            "primaryLanguage"
-        ].joined(separator: ",")
-        let response = await runner.run(
+        var response = await runner.run(
             "gh",
-            arguments: ["repo", "list", owner, "--limit", "200", "--json", fields],
-            timeout: 60
+            arguments: [
+                "api", "--paginate", "--slurp",
+                "user/repos?per_page=100&affiliation=owner,collaborator,organization_member&sort=updated",
+                "--jq",
+                "[.[][] | {name: .name, nameWithOwner: .full_name, url: .html_url, sshUrl: .ssh_url, isPrivate: .private, isArchived: .archived, isFork: .fork, isEmpty: (.size == 0), defaultBranchRef: (if .default_branch then {name: .default_branch} else null end), pushedAt: .pushed_at, updatedAt: .updated_at, description: .description, primaryLanguage: (if .language then {name: .language} else null end)}]"
+            ],
+            timeout: 120
         )
+        if !response.succeeded {
+            let fields = "name,nameWithOwner,url,sshUrl,isPrivate,isArchived,isFork,isEmpty,defaultBranchRef,pushedAt,updatedAt,description,primaryLanguage"
+            response = await runner.run(
+                "gh",
+                arguments: ["repo", "list", owner, "--limit", "1000", "--json", fields],
+                timeout: 120
+            )
+        }
         guard response.succeeded else {
             throw GitHubInventoryError.inventoryFailed(errorText(response))
         }
@@ -101,6 +99,9 @@ struct GitHubInventoryService: Sendable {
             timeout: 300
         )
         guard result.succeeded else {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try? FileManager.default.removeItem(at: destination)
+            }
             throw GitHubInventoryError.cloneFailed(errorText(result))
         }
         return GitHubCloneResult(repository: repository, localURL: destination)

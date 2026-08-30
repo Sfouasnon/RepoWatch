@@ -73,6 +73,19 @@ struct GitActionDialog: View {
                         .textSelection(.enabled)
                 }
 
+                if !preview.warnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("Review warnings", systemImage: "exclamationmark.triangle.fill").font(.headline)
+                        ForEach(preview.warnings, id: \.self) { warning in
+                            Text(warning).font(.callout).textSelection(.enabled)
+                        }
+                    }
+                    .foregroundStyle(StoplightStatus.yellow.color)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(StoplightStatus.yellow.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                }
+
                 actionInputs(preview)
 
                 if !preview.commits.isEmpty {
@@ -100,6 +113,26 @@ struct GitActionDialog: View {
         case .status:
             PreviewSection(title: "Changed files", items: preview.files, emptyText: "No changed files")
 
+        case .locks:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Verified stale locks").font(.headline)
+                    Spacer()
+                    Button("Select All") { controller.input.selectedFiles = Set(preview.files) }
+                    Button("Clear") { controller.input.selectedFiles.removeAll() }
+                }
+                ForEach(preview.files, id: \.self) { file in
+                    Toggle(file, isOn: Binding(
+                        get: { controller.input.selectedFiles.contains(file) },
+                        set: { selected in
+                            if selected { controller.input.selectedFiles.insert(file) }
+                            else { controller.input.selectedFiles.remove(file) }
+                        }
+                    ))
+                    .font(.callout.monospaced())
+                }
+            }
+
         case .stage:
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -125,7 +158,7 @@ struct GitActionDialog: View {
                 .textFieldStyle(.roundedBorder)
             PreviewSection(title: "Staged files", items: preview.files)
 
-        case .push:
+        case .push, .fastForward:
             EmptyView()
 
         case .branch:
@@ -224,7 +257,7 @@ struct GitActionDialog: View {
     private var canExecute: Bool {
         guard let preview = controller.preview, preview.canExecute, !controller.isExecuting else { return false }
         switch preview.action {
-        case .stage: return !controller.input.selectedFiles.isEmpty
+        case .stage, .locks: return !controller.input.selectedFiles.isEmpty
         case .commit: return !controller.input.message.trimmed.isEmpty
         case .branch:
             return controller.input.branchOperation == .create

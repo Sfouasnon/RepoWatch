@@ -2,8 +2,17 @@ import Foundation
 
 struct RepositoryScanner: Sendable {
     private let runner = CommandRunner()
+    private let safety = GitSafetyService()
+    private let gitHubWorkflow = GitHubWorkflowService()
+    private let coordinator = RepositoryOperationCoordinator.shared
 
     func scan(_ repository: RepositoryRecord) async -> RepositorySnapshot {
+        await coordinator.withExclusiveAccess(to: repository.path) {
+            await scanUnlocked(repository)
+        }
+    }
+
+    private func scanUnlocked(_ repository: RepositoryRecord) async -> RepositorySnapshot {
         let path = repository.path
         let gitRoot = await git(["rev-parse", "--show-toplevel"], in: path)
 
@@ -37,6 +46,34 @@ struct RepositoryScanner: Sendable {
         var findings: [Finding] = []
         var localStatus: StoplightStatus = .green
         var githubStatus: StoplightStatus = .green
+
+        let safetyState = await safety.inspect(root)
+        if !safetyState.locks.isEmpty {
+            localStatus = StoplightStatus.worst([localStatus, .yellow])
+            findings.append(Finding(
+                kind: .git,
+                status: .yellow,
+                title: "Git metadata is locked",
+                detail: safetyState.locks.map(\.summary).joined(separator: "\n")
+            ))
+        }
+        if !safetyState.operationsInProgress.isEmpty {
+            localStatus = .red
+            findings.append(Finding(
+                kind: .git,
+                status: .red,
+                title: "Git operation needs completion",
+                detail: "In progress: \(safetyState.operationsInProgress.joined(separator: ", ")). Finish or abort it in the Git client that started it."
+            ))
+        }
+        if !safetyState.characteristics.isEmpty {
+            findings.append(Finding(
+                kind: .git,
+                status: .green,
+                title: "Repository configuration detected",
+                detail: safetyState.characteristics.joined(separator: " · ")
+            ))
+        }
 
         if branch.isEmpty {
             localStatus = .red
@@ -73,6 +110,15 @@ struct RepositoryScanner: Sendable {
 
         let worktree = await git(["status", "--porcelain=v1", "--untracked-files=all"], in: root)
         let changeCounts = parseWorktree(worktree.stdout)
+        if !worktree.succeeded {
+            localStatus = .red
+            findings.append(Finding(
+                kind: .git,
+                status: .red,
+                title: "Working tree could not be verified",
+                detail: cleanError(worktree)
+            ))
+        }
         if changeCounts.modified > 0 {
             localStatus = StoplightStatus.worst([localStatus, .yellow])
             findings.append(Finding(
@@ -106,7 +152,17 @@ struct RepositoryScanner: Sendable {
             (ahead, behind) = parseAheadBehind(counts.stdout)
             upstreamSHA = trimmedOrNil((await git(["rev-parse", upstreamName], in: root)).stdout)
 
-            if ahead > 0 && behind > 0 {
+            if !counts.succeeded || upstreamSHA == nil {
+                githubStatus = StoplightStatus.worst([githubStatus, .yellow])
+                findings.append(Finding(
+                    kind: .github,
+                    status: .yellow,
+                    title: "Synchronization could not be verified",
+                    detail: !counts.succeeded ? cleanError(counts) : "The upstream revision could not be read."
+                ))
+            }
+
+            if counts.succeeded && upstreamSHA != nil && ahead > 0 && behind > 0 {
                 githubStatus = .red
                 findings.append(Finding(
                     kind: .github,
@@ -114,7 +170,7 @@ struct RepositoryScanner: Sendable {
                     title: "Branch histories diverged",
                     detail: "Local is \(ahead) commit\(ahead == 1 ? "" : "s") ahead and \(behind) behind \(upstreamName). This requires a deliberate merge or rebase."
                 ))
-            } else if ahead > 0 {
+            } else if counts.succeeded && upstreamSHA != nil && ahead > 0 {
                 githubStatus = StoplightStatus.worst([githubStatus, .yellow])
                 findings.append(Finding(
                     kind: .github,
@@ -122,7 +178,7 @@ struct RepositoryScanner: Sendable {
                     title: "Local commits are not on GitHub",
                     detail: "\(ahead) commit\(ahead == 1 ? " is" : "s are") ahead of \(upstreamName)."
                 ))
-            } else if behind > 0 {
+            } else if counts.succeeded && upstreamSHA != nil && behind > 0 {
                 githubStatus = StoplightStatus.worst([githubStatus, .yellow])
                 findings.append(Finding(
                     kind: .github,
@@ -130,7 +186,7 @@ struct RepositoryScanner: Sendable {
                     title: "GitHub has newer commits",
                     detail: "This branch is \(behind) commit\(behind == 1 ? "" : "s") behind \(upstreamName)."
                 ))
-            } else if fetched {
+            } else if counts.succeeded && upstreamSHA != nil && fetched {
                 findings.append(Finding(
                     kind: .github,
                     status: .green,
@@ -146,6 +202,34 @@ struct RepositoryScanner: Sendable {
                 title: "No upstream branch",
                 detail: "The current branch is not tracking a remote branch, so commit synchronization cannot be verified."
             ))
+        }
+
+        if remoteURL?.localizedCaseInsensitiveContains("github.com") == true,
+           let pullRequest = await gitHubWorkflow.currentPullRequest(at: root) {
+            githubStatus = StoplightStatus.worst([githubStatus, pullRequest.status])
+            findings.append(pullRequest)
+        }
+        if let remoteURL, remoteURL.localizedCaseInsensitiveContains("github.com") {
+            let accessFindings = await gitHubWorkflow.accessAndProtection(remoteURL: remoteURL, branch: branch.isEmpty ? nil : branch, at: root)
+            for finding in accessFindings {
+                githubStatus = StoplightStatus.worst([githubStatus, finding.status])
+                findings.append(finding)
+            }
+        }
+
+        if safetyState.characteristics.contains("Uses submodules") {
+            let submodules = await git(["submodule", "status", "--recursive"], in: root, timeout: 45)
+            if !submodules.succeeded || submodules.stdout.split(separator: "\n").contains(where: { $0.first == "-" || $0.first == "+" || $0.first == "U" }) {
+                localStatus = StoplightStatus.worst([localStatus, .yellow])
+                findings.append(Finding(kind: .git, status: .yellow, title: "Submodules need review", detail: submodules.succeeded ? submodules.stdout.trimmed : cleanError(submodules)))
+            }
+        }
+        if safetyState.characteristics.contains("Uses Git LFS") {
+            let lfs = await git(["lfs", "env"], in: root, timeout: 20)
+            if !lfs.succeeded {
+                localStatus = StoplightStatus.worst([localStatus, .yellow])
+                findings.append(Finding(kind: .git, status: .yellow, title: "Git LFS is unavailable", detail: "This repository uses Git LFS, but its Git extension could not be verified."))
+            }
         }
 
         let localIntegration = IntegrationResult(
